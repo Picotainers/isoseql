@@ -1,0 +1,80 @@
+name: Build and Publish isoSeQL
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+
+jobs:
+  build-publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build smoke-test image
+        run: docker build -t picotainers-local/isoseql:smoke .
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          mkdir -p smoke
+          docker run --rm picotainers-local/isoseql:smoke --help > smoke/help.txt 2>&1 || true
+          cat smoke/help.txt
+          grep -Eiq 'usage|expInfo|countMatrix|isoSeQL' smoke/help.txt
+
+          docker run --rm -v "$PWD/smoke:/work" --entrypoint /bin/bash picotainers-local/isoseql:smoke -lc '
+            set -euo pipefail
+            isoseql-run \
+              --classif /opt/isoseql/example/example_data/NA18989_filtered_classification.txt \
+              --genePred /opt/isoseql/example/example_data/NA18989.genePred \
+              --sampleConfig /opt/isoseql/example/example_data/NA18989_samp.config \
+              --expConfig /opt/isoseql/example/example_data/NA18989_exp.config \
+              --db /work/example.db > /work/run1.txt 2>&1
+
+            isoseql-run \
+              --classif /opt/isoseql/example/example_data/NA19317_filtered_classification.txt \
+              --genePred /opt/isoseql/example/example_data/NA19317.genePred \
+              --sampleConfig /opt/isoseql/example/example_data/NA19317_samp.config \
+              --expConfig /opt/isoseql/example/example_data/NA19317_exp.config \
+              --db /work/example.db > /work/run2.txt 2>&1
+
+            isoseql-run \
+              --classif /opt/isoseql/example/example_data/NA19331_filtered_classification.txt \
+              --genePred /opt/isoseql/example/example_data/NA19331.genePred \
+              --sampleConfig /opt/isoseql/example/example_data/NA19331_samp.config \
+              --expConfig /opt/isoseql/example/example_data/NA19331_exp.config \
+              --db /work/example.db > /work/run3.txt 2>&1
+
+            printf "1\n2\n3\n" > /work/expList_all
+            isoseql-query expInfo --db /work/example.db --out /work/example_expInfo.txt > /work/expinfo.log 2>&1
+            isoseql-query countMatrix --db /work/example.db --exp /work/expList_all --outPrefix /work/example > /work/countmatrix.log 2>&1
+          '
+
+          cat smoke/expinfo.log
+          cat smoke/countmatrix.log
+          test -s smoke/example.db
+          test -s smoke/example_expInfo.txt
+          test -s smoke/example_commonJxn_counts_matrix.txt
+          grep -q 'NA18989' smoke/example_expInfo.txt
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
+
+      - name: Build and push
+        id: docker_build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: picotainers/isoseql:latest
+
+      - name: Image digest
+        run: echo ${{ steps.docker_build.outputs.digest }}
